@@ -1,0 +1,85 @@
+name: wireguard-vpn-zone
+
+services:
+  wireguard:
+    image: lscr.io/linuxserver/wireguard:latest
+    container_name: wireguard
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Europe/Berlin}
+      SERVERURL: ${SERVERURL:-auto}
+      SERVERPORT: ${SERVERPORT:-51820}
+      # Pre-built config in ./wireguard-server/config (see test/payload to regenerate keys)
+      PEERS: ""
+    volumes:
+      - ./wireguard-server/config:/config
+      - /lib/modules:/lib/modules:ro
+    ports:
+      - "${SERVERPORT:-51820}:51820/udp"
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    networks:
+      vpnet:
+        ipv4_address: 172.28.200.2
+      clientnet:
+        ipv4_address: 192.168.250.2
+    restart: unless-stopped
+
+  # Runs in the WireGuard network namespace so VPN clients use 10.13.13.1 as DNS.
+  dns:
+    image: coredns/coredns:1.11.1
+    container_name: vpn-dns
+    network_mode: "service:wireguard"
+    depends_on:
+      - wireguard
+    volumes:
+      - ./coredns:/etc/coredns:ro
+    command: ["-conf", "/etc/coredns/Corefile"]
+    restart: unless-stopped
+
+  # Sample app — resolve as whoami.${VPN_ZONE} over VPN DNS.
+  whoami:
+    image: traefik/whoami:v1.10.2
+    container_name: vpn-whoami
+    networks:
+      vpnet:
+        ipv4_address: 172.28.200.10
+    restart: unless-stopped
+
+  # Optional: in-container WireGuard client smoke test (profile: test).
+  wg-test-client:
+    profiles: ["test"]
+    image: alpine:3.20
+    container_name: wg-test-client
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - ./test/payload/peer-test.conf:/etc/wireguard/wg0.conf:ro
+      - ./scripts/client-smoke.sh:/client-smoke.sh:ro
+    entrypoint: ["/bin/sh", "/client-smoke.sh"]
+    depends_on:
+      - wireguard
+      - whoami
+    networks:
+      clientnet:
+        ipv4_address: 192.168.250.50
+
+networks:
+  vpnet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.200.0/24
+  clientnet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 192.168.250.0/24
